@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 TG_TOKEN = os.environ["TG_TOKEN"]; TG_CHAT = os.environ["TG_CHAT"]
 GKEY = os.environ.get("GEMINI_API_KEY", "")
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
 TZ = ZoneInfo(os.environ.get("TZ_NAME", "Asia/Riyadh"))
 COUNTRIES = os.environ.get("COUNTRIES", "USD").split(",")
 IMPACTS = {"High", "Medium"}
