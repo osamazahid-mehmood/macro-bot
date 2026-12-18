@@ -17,6 +17,7 @@ jobs:
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT: ${{ secrets.TG_CHAT }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TEST: ${{ github.event_name == 'workflow_dispatch' && vars.TEST || '' }}
       - run: |
           git config user.name bot; git config user.email bot@users.noreply.github.com
