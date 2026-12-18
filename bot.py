@@ -28,15 +28,21 @@ def gemini(prompt, search=False):
     if not GKEY: return {}
     body = {"contents": [{"parts": [{"text": prompt}]}]}
     if search: body["tools"] = [{"google_search": {}}]
-    try:
-        r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",
-                          headers={"x-goog-api-key": GKEY}, json=body, timeout=90)
-        r.raise_for_status()
-        text = "".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"])
-        m = re.search(r"\{.*\}", text, re.S)
-        return json.loads(m.group(0)) if m else {}
-    except Exception as ex:
-        print("gemini fail:", ex); return {}
+    for model in [MODEL, "gemini-3.8-flash", "gemini-3.5-flash-lite"]:
+        for attempt in range(3):
+            try:
+                r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                                  headers={"x-goog-api-key": GKEY}, json=body, timeout=90)
+                if r.status_code in (429, 500, 503):
+                    time.sleep(5 * (attempt + 1)); continue
+                if r.status_code == 404: break
+                r.raise_for_status()
+                text = "".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"])
+                m = re.search(r"\{.*\}", text, re.S)
+                return json.loads(m.group(0)) if m else {}
+            except Exception as ex:
+                print("gemini fail:", model, ex); break
+    return {}
 
 def e(s): return html.escape(str(s))
 def local(t): return t.astimezone(TZ).strftime("%a %H:%M")
