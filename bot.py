@@ -3,6 +3,8 @@ import requests
 from zoneinfo import ZoneInfo
 
 TG_TOKEN = os.environ["TG_TOKEN"]; TG_CHAT = os.environ["TG_CHAT"]
+GKEY = os.environ.get("GEMINI_API_KEY", "")
+MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 TZ = ZoneInfo(os.environ.get("TZ_NAME", "Asia/Riyadh"))
 COUNTRIES = os.environ.get("COUNTRIES", "USD").split(",")
 IMPACTS = {"High", "Medium"}
@@ -11,13 +13,30 @@ FEEDS = ["https://www.fxstreet.com/rss/news", "https://www.coindesk.com/arc/outb
 CAL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 KEYWORDS = ["fed", "fomc", "powell", "cpi", "inflation", "ppi", "payroll", "nfp", "jobs", "unemployment", "rate cut", "rate hike",
             "interest rate", "treasury", "dollar", "dxy", "gold", "xau", "bitcoin", "btc", "etf", "sec ", "tariff", "gdp", "war", "sanction"]
+TIERS = [240, 60, 30, 10, 2]
+STYLE = ("Write for a busy trader with no finance jargon: plain English, short sentences. "
+         "Explain the effect on XAU (gold) and BTC separately: bullish, bearish or neutral, with a one-line reason each.")
 
 state = json.load(open(STATE_FILE)) if os.path.exists(STATE_FILE) else {"sent": [], "news": []}
 def save(): json.dump({"sent": state["sent"][-800:], "news": state["news"][-800:]}, open(STATE_FILE, "w"))
 
 def tg(text):
     requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
-                  json={"chat_id": TG_CHAT, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}, timeout=20)
+                  json={"chat_id": TG_CHAT, "text": text[:4000], "parse_mode": "HTML", "disable_web_page_preview": True}, timeout=20)
+
+def gemini(prompt, search=False):
+    if not GKEY: return {}
+    body = {"contents": [{"parts": [{"text": prompt}]}]}
+    if search: body["tools"] = [{"google_search": {}}]
+    try:
+        r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",
+                          headers={"x-goog-api-key": GKEY}, json=body, timeout=90)
+        r.raise_for_status()
+        text = "".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"])
+        m = re.search(r"\{.*\}", text, re.S)
+        return json.loads(m.group(0)) if m else {}
+    except Exception as ex:
+        print("gemini fail:", ex); return {}
 
 def e(s): return html.escape(str(s))
 def local(t): return t.astimezone(TZ).strftime("%a %H:%M")
@@ -34,23 +53,65 @@ def calendar():
             out.append(x)
     return sorted(out, key=lambda v: v["t"])
 
+def run_daily():
+    nl = dt.datetime.now(TZ); key = f"daily|{nl.date()}"
+    if nl.hour < 8 or key in state["sent"]: return
+    state["sent"].append(key); save()
+    if nl.weekday() >= 5: return
+    now = dt.datetime.now(dt.timezone.utc)
+    today = [x for x in calendar() if x["t"].astimezone(TZ).date() == nl.date() and x["t"] >= now]
+    if not today:
+        tg("📅 <b>Day plan</b>\nNo High/Medium USD events today. Quiet calendar, so price likely follows news and technicals."); return
+    lines = "\n".join(f'- {x["title"]} at {local(x["t"])[-5:]} ({x["impact"]}), forecast {x.get("forecast") or "n/a"}, previous {x.get("previous") or "n/a"}' for x in today)
+    r = gemini(f"Today's US economic events (times in {TZ.key}):\n{lines}\n\nWrite a morning plan for a gold/BTC trader. {STYLE} "
+               'Return JSON: {"overview":"2 sentences: what kind of day to expect","notes":["one short line per event, same order: what it is and what result is bullish/bearish for XAU/BTC"],"bias":"1 line: overall XAU and BTC stance today"}')
+    notes = r.get("notes", [])
+    out = ["📅 <b>Day plan</b>"]
+    if r.get("overview"): out.append(e(r["overview"]))
+    out.append("")
+    for n, x in enumerate(today):
+        out.append(f'{icon(x["impact"])} <b>{local(x["t"])[-5:]} {e(x["title"])}</b>\n{nums(x)}')
+        if n < len(notes): out.append(f'↳ {e(notes[n])}')
+    if r.get("bias"): out.append(f'\n🎯 {e(r["bias"])}')
+    tg("\n".join(out))
+
+def release(x):
+    base = (f'Find the ACTUAL released figure for "{x["title"]}" ({x["country"]}) published today around {x["t"].isoformat()}. '
+            f'Forecast was {x.get("forecast")}, previous {x.get("previous")}. If it is not published yet, set actual to null. Never guess. {STYLE} '
+            'Return JSON: {"actual":"...","verdict":"beat/miss/in line","summary":"2 sentences max","xau":"...","btc":"..."}')
+    for n in range(4):
+        r = gemini(base, True)
+        if r.get("actual"):
+            tg(f'{icon(x["impact"])} <b>{e(x["title"])} IS OUT</b>\nActual: <b>{e(r["actual"])}</b> | {nums(x)} ({e(r.get("verdict",""))})\n\n'
+               f'{e(r.get("summary",""))}\n\n🥇 XAU: {e(r.get("xau",""))}\n₿ BTC: {e(r.get("btc",""))}')
+            return
+        if not GKEY: break
+        time.sleep(45)
+    tg(f'{icon(x["impact"])} <b>{e(x["title"])} IS OUT NOW</b>\n{nums(x)}\nCouldn\'t fetch the actual yet: forexfactory.com/calendar')
+
 def run_events():
     for x in calendar():
         now = dt.datetime.now(dt.timezone.utc)
         d = (x["t"] - now).total_seconds() / 60
-        if 0 < d <= 10 and f'p10|{x["id"]}' not in state["sent"]:
-            tg(f'{icon(x["impact"])} <b>{e(x["title"])}</b> in ~{max(1,int(d))} min ({local(x["t"])})\n{nums(x)}')
-            state["sent"] += [f'p10|{x["id"]}', f'p60|{x["id"]}']; save()
-        elif 10 < d <= 62 and f'p60|{x["id"]}' not in state["sent"]:
-            tg(f'{icon(x["impact"])} <b>{e(x["title"])}</b> in ~{int(d)} min ({local(x["t"])})\n{nums(x)}')
-            state["sent"].append(f'p60|{x["id"]}'); save()
+        if d > 0:
+            due = [t for t in TIERS if d <= t]
+            if due:
+                cur = min(due)
+                if f'p{cur}|{x["id"]}' not in state["sent"]:
+                    msg = f'{icon(x["impact"])} <b>{e(x["title"])}</b> in ~{max(1,int(d))} min ({local(x["t"])})\n{nums(x)}'
+                    if cur == 60:
+                        a = gemini(f'Economic event: {x["title"]} ({x["country"]}). Forecast {x.get("forecast")}, previous {x.get("previous")}. {STYLE} '
+                                   'Return JSON: {"what":"1 sentence: what this data is","watch":"1-2 sentences: what result is bullish vs bearish for XAU and BTC"}')
+                        if a: msg += f'\n\n{e(a.get("what",""))}\n👀 {e(a.get("watch",""))}'
+                    tg(msg)
+                    state["sent"] += [f'p{t}|{x["id"]}' for t in TIERS if t >= cur]; save()
         now = dt.datetime.now(dt.timezone.utc); s = (x["t"] - now).total_seconds()
         if 0 < s <= 540 and f'rel|{x["id"]}' not in state["sent"]:
-            time.sleep(s)  # wait so the alert lands at release time
+            time.sleep(s)
             now = dt.datetime.now(dt.timezone.utc)
         if -20 <= (x["t"] - now).total_seconds() / 60 <= 0 and f'rel|{x["id"]}' not in state["sent"]:
-            tg(f'{icon(x["impact"])} <b>{e(x["title"])} IS OUT NOW</b>\n{nums(x)}\nCheck the actual number: forexfactory.com/calendar')
             state["sent"].append(f'rel|{x["id"]}'); save()
+            release(x)
 
 def run_news():
     items = []
@@ -59,16 +120,28 @@ def run_news():
             txt = requests.get(f, timeout=20, headers={"User-Agent": "Mozilla/5.0"}).text
             for it in re.findall(r"<item>(.*?)</item>", txt, re.S)[:20]:
                 g = lambda t: html.unescape(re.sub(r"<!\[CDATA\[|\]\]>|<[^>]+>", "", (re.search(f"<{t}>(.*?)</{t}>", it, re.S) or [0, ""])[1])).strip()
-                items.append({"title": g("title"), "link": g("link")})
+                items.append({"title": g("title"), "link": g("link"), "desc": g("description")[:250]})
         except Exception as ex: print("feed fail", f, ex)
     new = [i for i in items if i["link"] and i["link"] not in state["news"]]
     first_run = not state["news"]
     state["news"] += [i["link"] for i in new]; save()
     if first_run: return
-    hits = [i for i in new if any(k in i["title"].lower() for k in KEYWORDS)][:5]
-    for i in hits:
-        tg(f'📰 <b>{e(i["title"])}</b>\n<a href="{e(i["link"])}">read</a>')
+    hits = [i for i in new if any(k in i["title"].lower() for k in KEYWORDS)][:8]
+    if not hits: return
+    r = gemini("From these headlines keep ONLY items likely to move gold (XAU) or Bitcoin. Drop opinion, ads, price recaps and minor stuff. "
+               f'{STYLE} Return JSON: {{"items":[{{"i":index,"summary":"1-2 sentences","xau":"short","btc":"short","impact":"High|Medium"}}]}} (empty list if none)\n'
+               + "\n".join(f'{n}. {i["title"]} - {i["desc"]}' for n, i in enumerate(hits)))
+    if "items" in r:
+        for k in r["items"][:5]:
+            try: i = hits[k["i"]]
+            except Exception: continue
+            tg(f'{icon(k.get("impact","Medium"))} <b>{e(i["title"])}</b>\n{e(k["summary"])}\n\n🥇 {e(k["xau"])}\n₿ {e(k["btc"])}\n<a href="{e(i["link"])}">source</a>')
+    else:
+        for i in hits[:5]: tg(f'📰 <b>{e(i["title"])}</b>\n<a href="{e(i["link"])}">read</a>')
 
 if __name__ == "__main__":
-    if os.environ.get("TEST"): tg("✅ Macro bot connected."); raise SystemExit
-    run_news(); run_events()
+    if os.environ.get("TEST"):
+        tg("✅ Macro bot connected." + (" Gemini key found." if GKEY else " No Gemini key (plain mode)."))
+        if GKEY: tg("🧪 Gemini test: " + str(gemini('Return JSON: {"ok":"yes"}')))
+        raise SystemExit
+    run_news(); run_daily(); run_events()
