@@ -9,7 +9,9 @@ TZ = ZoneInfo(os.environ.get("TZ_NAME", "Asia/Riyadh"))
 COUNTRIES = os.environ.get("COUNTRIES", "USD").split(",")
 IMPACTS = {"High", "Medium"}
 STATE_FILE = "state.json"
-FEEDS = ["https://www.fxstreet.com/rss/news", "https://www.coindesk.com/arc/outboundfeeds/rss/"]
+FEEDS = ["https://www.financialjuice.com/feed.ashx?xy=rss", "https://www.fxstreet.com/rss/news",
+         "https://www.coindesk.com/arc/outboundfeeds/rss/", "https://feeds.marketwatch.com/marketwatch/topstories",
+         "https://www.investing.com/rss/news.rss"]
 CAL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 KEYWORDS = ["fed", "fomc", "powell", "cpi", "inflation", "ppi", "payroll", "nfp", "jobs", "unemployment", "rate cut", "rate hike",
             "interest rate", "treasury", "dollar", "dxy", "gold", "xau", "bitcoin", "btc", "etf", "sec ", "tariff", "gdp", "war", "sanction"]
@@ -18,7 +20,8 @@ STYLE = ("Write for a busy trader with no finance jargon: plain English, short s
          "Explain the effect on XAU (gold) and BTC separately: bullish, bearish or neutral, with a one-line reason each.")
 
 state = json.load(open(STATE_FILE)) if os.path.exists(STATE_FILE) else {"sent": [], "news": []}
-def save(): json.dump({"sent": state["sent"][-800:], "news": state["news"][-800:]}, open(STATE_FILE, "w"))
+state.setdefault("seeded", [])
+def save(): json.dump({"sent": state["sent"][-800:], "news": state["news"][-1500:], "seeded": state["seeded"]}, open(STATE_FILE, "w"))
 
 def tg(text):
     requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
@@ -122,28 +125,48 @@ def run_events():
 def run_news():
     items = []
     for f in FEEDS:
+        got = []
         try:
             txt = requests.get(f, timeout=20, headers={"User-Agent": "Mozilla/5.0"}).text
-            for it in re.findall(r"<item>(.*?)</item>", txt, re.S)[:20]:
+            for it in re.findall(r"<item>(.*?)</item>", txt, re.S)[:40]:
                 g = lambda t: html.unescape(re.sub(r"<!\[CDATA\[|\]\]>|<[^>]+>", "", (re.search(f"<{t}>(.*?)</{t}>", it, re.S) or [0, ""])[1])).strip()
-                items.append({"title": g("title"), "link": g("link"), "desc": g("description")[:250]})
-        except Exception as ex: print("feed fail", f, ex)
-    new = [i for i in items if i["link"] and i["link"] not in state["news"]]
-    first_run = not state["news"]
+                got.append({"title": re.sub(r"^FinancialJuice:\s*", "", g("title")), "link": g("link") or g("guid")})
+        except Exception as ex:
+            print("feed fail", f, ex); continue
+        if f not in state["seeded"]:
+            state["seeded"].append(f); state["news"] += [i["link"] for i in got]; continue
+        items += got
+    seen, new = set(), []
+    for i in items:
+        if i["link"] and i["link"] not in state["news"] and i["link"] not in seen:
+            seen.add(i["link"]); new.append(i)
     state["news"] += [i["link"] for i in new]; save()
-    if first_run: return
-    hits = [i for i in new if any(k in i["title"].lower() for k in KEYWORDS)][:8]
-    if not hits: return
-    r = gemini("From these headlines keep ONLY items likely to move gold (XAU) or Bitcoin. Drop opinion, ads, price recaps and minor stuff. "
-               f'{STYLE} Return JSON: {{"items":[{{"i":index,"summary":"1-2 sentences","xau":"short","btc":"short","impact":"High|Medium"}}]}} (empty list if none)\n'
-               + "\n".join(f'{n}. {i["title"]} - {i["desc"]}' for n, i in enumerate(hits)))
-    if "items" in r:
-        for k in r["items"][:5]:
-            try: i = hits[k["i"]]
-            except Exception: continue
-            tg(f'{icon(k.get("impact","Medium"))} <b>{e(i["title"])}</b>\n{e(k["summary"])}\n\n🥇 {e(k["xau"])}\n₿ {e(k["btc"])}\n<a href="{e(i["link"])}">source</a>')
-    else:
-        for i in hits[:5]: tg(f'📰 <b>{e(i["title"])}</b>\n<a href="{e(i["link"])}">read</a>')
+    new = new[:60]
+    if not new: return
+    r = gemini("You filter market news for a gold (XAU) and Bitcoin trader. From the numbered headlines pick at most 5 that are genuinely market-moving: "
+               "central bank speakers and decisions, inflation/jobs/growth data, rates, the US dollar, geopolitics or war, tariffs or sanctions, "
+               "major crypto regulation/ETF/exchange news, big oil or bond-yield moves. Skip opinion, duplicates (keep one), small-company news and minor items. "
+               'Return JSON: {"picks":[{"i":index,"impact":"High|Medium"}]} (empty list if nothing important)\n'
+               + "\n".join(f'{n}. {i["title"]}' for n, i in enumerate(new)))
+    if "picks" not in r:   # Gemini failed: fall back to keyword filter
+        for i in [i for i in new if any(k in i["title"].lower() for k in KEYWORDS)][:5]:
+            tg(f'📰 <b>{e(i["title"])}</b>\n<a href="{e(i["link"])}">read</a>')
+        return
+    chosen = []
+    for p in r["picks"][:5]:
+        try: chosen.append((new[p["i"]], p.get("impact", "Medium")))
+        except Exception: pass
+    if not chosen: return
+    s2 = gemini(f"For each headline, explain it for a busy trader. {STYLE} Use web search for context if needed. "
+                'Return JSON: {"items":[{"i":position,"summary":"2 sentences max: what happened and why it matters","xau":"short","btc":"short"}]}\n'
+                + "\n".join(f'{n}. {i["title"]}' for n, (i, _) in enumerate(chosen)), True)
+    by = {k.get("i"): k for k in s2.get("items", []) if isinstance(k, dict)}
+    for n, (i, imp) in enumerate(chosen):
+        k = by.get(n)
+        if k:
+            tg(f'{icon(imp)} <b>{e(i["title"])}</b>\n{e(k.get("summary",""))}\n\n🥇 XAU: {e(k.get("xau",""))}\n₿ BTC: {e(k.get("btc",""))}\n<a href="{e(i["link"])}">source</a>')
+        else:
+            tg(f'{icon(imp)} <b>{e(i["title"])}</b>\n<a href="{e(i["link"])}">read</a>')
 
 if __name__ == "__main__":
     if os.environ.get("TEST"):
