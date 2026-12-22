@@ -15,6 +15,7 @@ FEEDS = ["https://www.financialjuice.com/feed.ashx?xy=rss", "https://www.fxstree
 CAL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 KEYWORDS = ["fed", "fomc", "powell", "cpi", "inflation", "ppi", "payroll", "nfp", "jobs", "unemployment", "rate cut", "rate hike",
             "interest rate", "treasury", "dollar", "dxy", "gold", "xau", "bitcoin", "btc", "etf", "sec ", "tariff", "gdp", "war", "sanction"]
+HIGH_KEYWORDS = ["fomc", "powell", "fed chair", "rate decision", "rate cut", "rate hike", "cpi", "nfp", "payroll", "war", "sanction", "tariff", "etf", "sec ", "hack", "ban"]
 TIERS = [240, 60, 30, 10, 2]
 STYLE = ("Write for a busy trader with no finance jargon: plain English, short sentences. "
          "Explain the effect on XAU (gold) and BTC separately: bullish, bearish or neutral, with a one-line reason each.")
@@ -143,18 +144,19 @@ def run_news():
     state["news"] += [i["link"] for i in new]; save()
     new = new[:60]
     if not new: return
-    r = gemini("You filter market news for a gold (XAU) and Bitcoin trader. From the numbered headlines pick at most 5 that are genuinely market-moving: "
+    r = gemini("You filter market news for a gold (XAU) and Bitcoin trader. From the numbered headlines pick at most 5 that are HIGH impact only, meaning big enough to move gold or Bitcoin within minutes or hours: "
                "central bank speakers and decisions, inflation/jobs/growth data, rates, the US dollar, geopolitics or war, tariffs or sanctions, "
-               "major crypto regulation/ETF/exchange news, big oil or bond-yield moves. Skip opinion, duplicates (keep one), small-company news and minor items. "
-               'Return JSON: {"picks":[{"i":index,"impact":"High|Medium"}]} (empty list if nothing important)\n'
+               "major crypto regulation/ETF/exchange news, big oil or bond-yield moves. Skip anything medium or low impact, opinion, duplicates (keep one), small-company news and minor items. When in doubt, skip it. "
+               'Return JSON: {"picks":[{"i":index,"impact":"High|Medium"}]} (empty list if nothing is high impact)\n'
                + "\n".join(f'{n}. {i["title"]}' for n, i in enumerate(new)))
     if "picks" not in r:   # Gemini failed: fall back to keyword filter
-        for i in [i for i in new if any(k in i["title"].lower() for k in KEYWORDS)][:5]:
+        for i in [i for i in new if any(k in i["title"].lower() for k in HIGH_KEYWORDS)][:3]:
             tg(f'📰 <b>{e(i["title"])}</b>\n<a href="{e(i["link"])}">read</a>')
         return
     chosen = []
     for p in r["picks"][:5]:
-        try: chosen.append((new[p["i"]], p.get("impact", "Medium")))
+        if p.get("impact") != "High": continue
+        try: chosen.append((new[p["i"]], "High"))
         except Exception: pass
     if not chosen: return
     s2 = gemini(f"For each headline, explain it for a busy trader. {STYLE} Use web search for context if needed. "
