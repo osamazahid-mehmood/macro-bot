@@ -159,9 +159,11 @@ def run_news():
         try: chosen.append((new[p["i"]], "High"))
         except Exception: pass
     if not chosen: return
-    s2 = gemini(f"For each headline, explain it for a busy trader. {STYLE} Use web search for context if needed. "
-                'Return JSON: {"items":[{"i":position,"summary":"2 sentences max: what happened and why it matters","xau":"short","btc":"short"}]}\n'
-                + "\n".join(f'{n}. {i["title"]}' for n, (i, _) in enumerate(chosen)), True)
+    p2 = (f"For each headline, explain it for a busy trader who has 2 minutes. {STYLE} Use web search for context if needed. "
+          'Return JSON: {"items":[{"i":position,"summary":"3-4 short sentences: what happened, why it matters, what to watch next","xau":"1-2 sentences","btc":"1-2 sentences"}]}\n'
+          + "\n".join(f'{n}. {i["title"]}' for n, (i, _) in enumerate(chosen)))
+    s2 = gemini(p2, True)
+    if not s2.get("items"): s2 = gemini(p2)   # retry without Google Search
     by = {k.get("i"): k for k in s2.get("items", []) if isinstance(k, dict)}
     for n, (i, imp) in enumerate(chosen):
         k = by.get(n)
